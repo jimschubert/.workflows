@@ -76,7 +76,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-latest
     outputs:
-      digests: ${{ steps.docker-info.outputs.digests }}
+      images: ${{ steps.docker-info.outputs.images }}
     steps:
       # goreleaser v4 removed the auto-snapshot feature, so we need to explicitly define the flag for non-tag builds
       - if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -217,8 +217,8 @@ jobs:
           version: latest
           args: release --clean ${{ env.flags }} ${{ env.release_notes }}
 
-      # only digests are passed as job outputs; image names may contain DOCKER_USERNAME, and outputs containing secrets are dropped
-      - name: Collect Docker image digests for attestation
+      # only positions are passed as job outputs; image names may contain DOCKER_USERNAME, and outputs containing secrets are dropped
+      - name: Count Docker images for attestation
         id: docker-info
         if: >-
           inputs.attest &&
@@ -227,11 +227,12 @@ jobs:
         env:
           DIGESTS_PATH: ${{ inputs.docker-digests-path }}
         run: |
-          DIGESTS=$(awk '{print "sha256:" $1}' "$DIGESTS_PATH" | sort -u | jq -Rcn '[inputs]')
-          echo "digests=$DIGESTS" >> "$GITHUB_OUTPUT"
+          # one position per unique digest and repository, e.g. [1,2,3]
+          IMAGES=$(awk '{sub(/:[^:\/]*$/, "", $2); print $1, $2}' "$DIGESTS_PATH" | LC_ALL=C sort -u | jq -Rcn '[inputs] | [range(length) + 1]')
+          echo "images=$IMAGES" >> "$GITHUB_OUTPUT"
 
       - name: Upload Docker digests
-        if: steps.docker-info.outputs.digests != ''
+        if: steps.docker-info.outputs.images != ''
         uses: actions/upload-artifact@v7
         with:
           name: docker-digests
@@ -249,13 +250,13 @@ jobs:
   # one subject per job: push-to-registry is silently ignored when attesting multiple subjects
   attest-images:
     needs: publish
-    if: needs.publish.outputs.digests != '' && needs.publish.outputs.digests != '[]'
+    if: needs.publish.outputs.images != '' && needs.publish.outputs.images != '[]'
     timeout-minutes: 10
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        digest: ${{ fromJSON(needs.publish.outputs.digests) }}
+        image: ${{ fromJSON(needs.publish.outputs.images) }}
     steps:
       - name: Download Docker digests
         uses: actions/download-artifact@v8
@@ -263,18 +264,19 @@ jobs:
           name: docker-digests
           path: docker-digests
 
-      - name: Find image name
+      - name: Find image
         id: image
         env:
-          DIGEST: ${{ matrix.digest }}
+          INDEX: ${{ matrix.image }}
         run: |
-          # lines are "<hex digest>  <image>:<tag>"
-          NAME=$(awk -v digest="${DIGEST#sha256:}" '$1 == digest {print $2; exit}' docker-digests/*)
-          NAME="${NAME%:*}"
+          # lines are "<hex digest>  <image>:<tag>"; rebuild the same list as the publish job
+          read -r DIGEST NAME < <(awk '{sub(/:[^:\/]*$/, "", $2); print $1, $2}' docker-digests/* | LC_ALL=C sort -u | sed -n "${INDEX}p")
+          NAME="${NAME#docker.io/}"
           # no registry host means Docker Hub
           if [[ "$NAME" != */* || "${NAME%%/*}" != *[.:]* ]]; then
             NAME="index.docker.io/$NAME"
           fi
+          echo "digest=sha256:$DIGEST" >> "$GITHUB_OUTPUT"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
       - name: Login to Docker Hub
@@ -287,5 +289,5 @@ jobs:
         uses: actions/attest-build-provenance@v4.1.0
         with:
           subject-name: ${{ steps.image.outputs.name }}
-          subject-digest: ${{ matrix.digest }}
+          subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
