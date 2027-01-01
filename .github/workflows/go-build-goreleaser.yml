@@ -228,11 +228,11 @@ jobs:
           DIGESTS_PATH: ${{ inputs.docker-digests-path }}
         run: |
           # one position per unique digest and repository, e.g. [1,2,3]
-          IMAGES=$(awk '{sub(/:[^:\/]*$/, "", $2); print $1, $2}' "$DIGESTS_PATH" | LC_ALL=C sort -u | jq -Rcn '[inputs] | [range(length) + 1]')
+          IMAGES=$(awk 'NF >= 2 {sub(/:[^:\/]*$/, "", $2); sub(/^(index\.)?docker\.io\//, "", $2); print $1, $2}' "$DIGESTS_PATH" | LC_ALL=C sort -u | jq -Rcn '[inputs] | [range(length) + 1]')
           echo "images=$IMAGES" >> "$GITHUB_OUTPUT"
 
       - name: Upload Docker digests
-        if: steps.docker-info.outputs.images != ''
+        if: steps.docker-info.outputs.images != '' && steps.docker-info.outputs.images != '[]'
         uses: actions/upload-artifact@v7
         with:
           name: docker-digests
@@ -270,11 +270,10 @@ jobs:
           INDEX: ${{ matrix.image }}
         run: |
           # lines are "<hex digest>  <image>:<tag>"; rebuild the same list as the publish job
-          read -r DIGEST NAME < <(awk '{sub(/:[^:\/]*$/, "", $2); print $1, $2}' docker-digests/* | LC_ALL=C sort -u | sed -n "${INDEX}p")
-          NAME="${NAME#docker.io/}"
+          read -r DIGEST NAME < <(awk 'NF >= 2 {sub(/:[^:\/]*$/, "", $2); sub(/^(index\.)?docker\.io\//, "", $2); print $1, $2}' docker-digests/* | LC_ALL=C sort -u | sed -n "${INDEX}p")
           # no registry host means Docker Hub
           if [[ "$NAME" != */* || "${NAME%%/*}" != *[.:]* ]]; then
-            NAME="index.docker.io/$NAME"
+            NAME="docker.io/$NAME"
           fi
           echo "digest=sha256:$DIGEST" >> "$GITHUB_OUTPUT"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
